@@ -1,0 +1,91 @@
+/**
+ * dcd_remove_ads.js
+ * 通用去懂车帝广告脚本（JSON+HTML 双模式）
+ *
+ * 说明：
+ * - 脚本会尝试解析响应体为 JSON；若为 JSON，会删除常见广告字段（ads, ad, advert, banners, items里的 ad 等）
+ * - 若不是 JSON，会做简单的 HTML/字符串替换，移除含广告的 DOM 节点（通过正则删掉常见 class/id）
+ * - 这只是通用模板，请根据抓包结果调整字段/正则
+ */
+
+'use strict';
+
+let body = $response.body;
+let headers = $response.headers || {};
+let contentType = headers['Content-Type'] || headers['content-type'] || '';
+
+function tryParseJSON(text) {
+  try {
+    return { ok: true, obj: JSON.parse(text) };
+  } catch (e) {
+    return { ok: false, obj: null };
+  }
+}
+
+function removeAdsFromObject(obj) {
+  if (!obj || typeof obj !== 'object') return obj;
+
+  // 遍历对象/数组，删除可能的广告字段
+  if (Array.isArray(obj)) {
+    // 遍历数组，递归处理每一项
+    return obj.map(item => removeAdsFromObject(item)).filter(Boolean);
+  }
+
+  // 对象：删除广告常见字段
+  const adKeys = ['ads', 'ad', 'advert', 'advertisements', 'banner', 'banners', 'recommendList', 'recommendListData', 'feed_ads', 'adList'];
+  for (let k of adKeys) {
+    if (k in obj) {
+      try { delete obj[k]; } catch(e) {}
+    }
+  }
+
+  // 递归处理剩余字段
+  for (let key in obj) {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
+    let val = obj[key];
+    if (typeof val === 'object' && val !== null) {
+      obj[key] = removeAdsFromObject(val);
+    } else if (typeof val === 'string') {
+      // 删除字符串里可能的广告片段（有些接口直接返回拼接的 HTML）
+      // 如果字符串过长且包含广告标识，清空或替换
+      if (val.match(/广告|推广|ad-banner|ad-slot|advert/)) {
+        obj[key] = val.replace(/<div[^>]*class=["']?(?:ad|ads|banner|promotion)[^'">]*['"]?[^>]*>[\s\S]*?<\/div>/gi, '');
+      }
+    }
+  }
+
+  // 特殊处理：很多列表里会把广告当成 item 插入到 list
+  // 如果对象看起来像列表元素并包含 ad 标记，则删除当前对象
+  if ('type' in obj && /ad|advert|promotion/i.test(String(obj.type))) return null;
+  return obj;
+}
+
+(function main() {
+  // 优先尝试 JSON 解析
+  let parsed = tryParseJSON(body);
+  if (parsed.ok) {
+    let json = parsed.obj;
+    json = removeAdsFromObject(json);
+
+    // 可选：有些接口会返回特定的字段标记广告数量，重置为0
+    try {
+      if (json && typeof json === 'object') {
+        if ('adCount' in json) json.adCount = 0;
+        if ('ads' in json) delete json.ads;
+        if ('adList' in json) delete json.adList;
+      }
+    } catch(e){}
+
+    body = JSON.stringify(json);
+    $done({ body });
+    return;
+  }
+
+  // 如果不是 JSON，尝试作为 HTML / 文本处理
+  // 简单删除常见广告 DOM 片段（通用正则）
+  let newBody = body.replace(/<div[^>]*class=["']?(?:ad|ads|ad-banner|banner-ad|promotion|recommend-box)[^'">]*['"]?[^>]*>[\s\S]*?<\/div>/gi, '');
+  // 删除内联脚本中可能的广告加载标识
+  newBody = newBody.replace(/(window\.)?(ads|adService|adConfig)\s*=\s*[^;]+;/gi, '');
+  body = newBody;
+  $done({ body });
+})();
